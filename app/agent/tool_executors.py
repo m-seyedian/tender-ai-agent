@@ -171,9 +171,9 @@ class TenderToolExecutor:
         requirements = [
             {
                 "text": clean_text(item.content),
-                "source_file": item.metadata.source_file,
-                "page_number": item.metadata.page_number,
-                "section_title": item.metadata.section_title,
+                "source_file": item.metadata.get("source_file"),
+                "page_number": item.metadata.get("page_number"),
+                "section_title": item.metadata.get("section_title"),
                 "score": round(item.score, 4),
             }
             for item in response.results
