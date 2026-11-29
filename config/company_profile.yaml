@@ -1,0 +1,38 @@
+﻿company:
+  name: "HexaCloud & Data France SAS"
+  min_budget_eur: 50000
+  max_budget_eur: 1000000
+  preferred_departments:
+    - "75"
+    - "92"
+    - "93"
+    - "69"
+    - "31"
+  target_cpv_prefixes:
+    - "72"
+    - "48"
+  certifications:
+    - "ISO 27001"
+    - "SecNumCloud"
+    - "RGPD Compliant"
+  experience_domains:
+    - "cloud souverain"
+    - "infogérance"
+    - "intelligence artificielle"
+    - "RAG"
+    - "FastAPI"
+    - "Python"
+    - "data gouvernance"
+    - "cybersécurité"
+    - "PRA"
+    - "supervision 24/7"
+
+rubric:
+  weights:
+    budget: 20
+    experience: 35
+    certifications: 30
+    deadline: 15
+  thresholds:
+    go_min_score: 75
+    review_min_score: 50
