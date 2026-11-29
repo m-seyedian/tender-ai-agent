@@ -192,44 +192,20 @@ class TenderToolExecutor:
         mandatory_requirements: list[str],
         days_remaining: float,
     ) -> dict[str, Any]:
-        if days_remaining < 0:
-            return {
-                "tender_id": tender_id,
-                "score": 0,
-                "decision": "NO-GO",
-                "matched_strengths": [],
-                "missing_gaps": ["Tender deadline has already expired."],
-            }
+        from app.agent.qualification import QualificationScorer
 
-        caps_lower = [c.lower() for c in company_capabilities]
-        matched: list[str] = []
-        gaps: list[str] = []
-
-        for req in mandatory_requirements:
-            req_tokens = [tok for tok in req.lower().split() if len(tok) > 2]
-            if any(any(tok in cap for tok in req_tokens) or cap in req.lower() for cap in caps_lower):
-                matched.append(req)
-            else:
-                gaps.append(req)
-
-        coverage_score = 70.0 if not mandatory_requirements else (len(matched) / len(mandatory_requirements)) * 85.0
-        time_bonus = 15.0 if days_remaining >= 7 else (8.0 if days_remaining >= 3 else 2.0)
-        final_score = min(100, round(coverage_score + time_bonus))
-
-        if final_score >= 75 and not gaps:
-            decision = "GO"
-        elif final_score >= 50:
-            decision = "REVIEW"
-        else:
-            decision = "NO-GO"
-
-        return {
-            "tender_id": tender_id,
-            "score": final_score,
-            "decision": decision,
-            "matched_strengths": matched,
-            "missing_gaps": gaps,
-        }
+        tender = self.catalog.get(tender_id, {})
+        tender_text = f"{tender.get('title', '')} {tender.get('description', '')}"
+        scorer = QualificationScorer()
+        report = scorer.evaluate(
+            tender_id=tender_id,
+            mandatory_requirements=mandatory_requirements,
+            days_remaining=days_remaining,
+            estimated_budget_eur=tender.get("estimated_budget_eur"),
+            tender_text=tender_text,
+            company_capabilities=company_capabilities or None,
+        )
+        return report.model_dump()
 
     def dispatch(self, tool_name: str, tool_input: dict[str, Any]) -> dict[str, Any]:
         handlers = {
