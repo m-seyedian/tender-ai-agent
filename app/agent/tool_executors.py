@@ -207,6 +207,59 @@ class TenderToolExecutor:
         )
         return report.model_dump()
 
+    def analyze_tender_document(
+        self,
+        tender_id: str,
+        document_text: str,
+        document_section: str = "DCE",
+    ) -> dict[str, Any]:
+        import re
+        import unicodedata
+        from app.agent.guardrails import TenderGuardrails
+
+        def _fold(val: str) -> str:
+            nfkd = unicodedata.normalize("NFKD", val.lower())
+            return "".join(ch for ch in nfkd if not unicodedata.combining(ch))
+
+        sanitized = TenderGuardrails().sanitize_document_text(document_text)
+        sentences = [s.strip() for s in re.split(r"(?<=[.!?;])\s+|\n+", sanitized) if len(s.strip()) >= 12]
+
+        elimination_markers = (
+            "eliminatoire", "sous peine de rejet", "irrecevable",
+            "obligatoirement", "exige a peine", "exigee a peine", "exclusion", "imperatif",
+        )
+        risk_markers = (
+            "penalite", "astreinte", "resiliation",
+            "retard", "responsabilite illimitee", "sous-traitance interdite",
+            "delai contraint", "garantie bancaire", "exclusivite",
+        )
+        requirement_markers = (
+            "doit", "devra", "obligatoire", "requis", "fournir", "assurer",
+            "certification", "qualification", "iso", "secnumcloud", "hds", "24/7", "sla", "pra",
+        )
+
+        elimination_criteria: list[str] = []
+        risks: list[str] = []
+        requirements: list[str] = []
+
+        for sent in sentences:
+            folded = _fold(sent)
+            if any(m in folded for m in elimination_markers):
+                elimination_criteria.append(sent)
+            if any(m in folded for m in risk_markers):
+                risks.append(sent)
+            if any(m in folded for m in requirement_markers) and sent not in elimination_criteria:
+                requirements.append(sent)
+
+        return {
+            "tender_id": tender_id,
+            "document_section": document_section,
+            "analyzed_sentences": len(sentences),
+            "requirements": requirements,
+            "elimination_criteria": elimination_criteria,
+            "risks": risks,
+        }
+
     def dispatch(self, tool_name: str, tool_input: dict[str, Any]) -> dict[str, Any]:
         handlers = {
             "search_tenders": self.search_tenders,
@@ -214,6 +267,7 @@ class TenderToolExecutor:
             "check_deadline": self.check_deadline,
             "extract_requirements": self.extract_requirements,
             "score_qualification": self.score_qualification,
+            "analyze_tender_document": self.analyze_tender_document,
         }
         if tool_name not in handlers:
             raise KeyError(f"Unsupported tool requested by model: '{tool_name}'")

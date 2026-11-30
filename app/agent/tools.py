@@ -145,10 +145,37 @@ SCORE_QUALIFICATION_TOOL: dict[str, Any] = {
     },
 }
 
+ANALYZE_TENDER_DOCUMENT_TOOL: dict[str, Any] = {
+    "name": "analyze_tender_document",
+    "description": (
+        "Analyze raw French tender text (CCTP, RC, notice) to extract and classify "
+        "operational requirements, strict elimination criteria, and contractual/delivery risks."
+    ),
+    "input_schema": {
+        "type": "object",
+        "properties": {
+            "tender_id": {
+                "type": "string",
+                "description": "Unique BOAMP tender identifier.",
+            },
+            "document_text": {
+                "type": "string",
+                "description": "Raw French text excerpt from the tender document.",
+            },
+            "document_section": {
+                "type": "string",
+                "description": "Optional section label such as 'CCTP', 'RC', or 'Avis BOAMP'.",
+            },
+        },
+        "required": ["tender_id", "document_text"],
+    },
+}
+
 AGENT_TOOLS_SCHEMA: list[dict[str, Any]] = [
     SEARCH_TENDERS_TOOL,
     GET_TENDER_DETAILS_TOOL,
     EXTRACT_REQUIREMENTS_TOOL,
     CHECK_DEADLINE_TOOL,
     SCORE_QUALIFICATION_TOOL,
+    ANALYZE_TENDER_DOCUMENT_TOOL,
 ]

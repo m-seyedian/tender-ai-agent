@@ -26,7 +26,7 @@ DOMAIN_KEYWORDS = {
     "cctp", "rc", "règlement", "reglement", "critère", "critere", "élimination", "elimination",
     "budget", "délai", "delai", "qualification", "go/no-go", "go", "no-go", "cpv",
     "certification", "iso", "secnumcloud", "soumission", "candidature", "offre", "lot",
-    "acheteur", "public", "tender", "26-", "analyse", "document", "risque", "exigence",
+    "acheteur", "public", "dce", "details", "détails", "boucle", "resume", "résumé", "tender", "26-", "analyse", "document", "risque", "exigence",
     "مناقصه", "مناقصات", "بودجه", "مهلت", "گواهینامه", "تحلیل", "سند", "ریسک",
 }
 

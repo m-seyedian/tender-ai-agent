@@ -1,156 +1,157 @@
 ﻿import json
+import logging
+import os
 import time
 from concurrent.futures import ThreadPoolExecutor, TimeoutError as FuturesTimeoutError
-from dataclasses import asdict, dataclass, field
-from typing import Any
+from dataclasses import dataclass, field
+from typing import Any, Literal
 
 from anthropic import Anthropic
 
+from app.agent.guardrails import TenderGuardrails
 from app.agent.tool_executors import TenderToolExecutor
 from app.agent.tools import AGENT_TOOLS_SCHEMA
-from app.core.config import settings
-from app.core.logger import get_logger
 
-logger = get_logger(__name__)
+logger = logging.getLogger("app.agent.orchestrator")
+if not logger.handlers:
+    handler = logging.StreamHandler()
+    handler.setFormatter(logging.Formatter("%(asctime)s | %(levelname)-8s | %(name)s | %(message)s"))
+    logger.addHandler(handler)
+    logger.setLevel(logging.INFO)
 
-DEFAULT_AGENT_SYSTEM_PROMPT = (
-    "Tu es un expert senior des marchés publics français (BOAMP). "
-    "Analyse les appels d'offres de façon méthodique en utilisant les outils disponibles : "
-    "1) recherche ou récupère les détails du marché, "
-    "2) vérifie impérativement la date limite (check_deadline) avant toute analyse lourde, "
-    "3) extrais les exigences via le moteur RAG (extract_requirements), "
-    "4) calcule le score et la décision Go/No-Go (score_qualification). "
-    "Ne devine jamais une date, un budget ou une exigence : appuie-toi uniquement sur les résultats des outils."
-)
+
+PRODUCTION_SYSTEM_PROMPT = """Tu es un expert senior en réponse aux appels d'offres publics français (BOAMP / DCE).
+Ton rôle est d'analyser l'éligibilité d'une entreprise face à un marché public en t'appuyant UNIQUEMENT sur les outils fournis.
+Règles strictes :
+1. Vérifie d'abord la date limite (`check_deadline`) et les détails du marché (`get_tender_details`).
+2. Extrais les exigences clés via `extract_requirements` ou analyse le texte brut via `analyze_tender_document`.
+3. Calcule le score de qualification via `score_qualification` avant toute recommandation Go / No-Go.
+4. Cite toujours tes sources (fichier source et page) et n'invente jamais de donnée absente des outils.
+5. Réponds de manière structurée : Synthèse, Exigences & Critères d'élimination, Risques, Score, Recommandation finale."""
+
+
+# Claude Sonnet pricing per 1M tokens (USD)
+PRICE_INPUT_PER_M = 3.00
+PRICE_CACHE_WRITE_PER_M = 3.75
+PRICE_CACHE_READ_PER_M = 0.30
+PRICE_OUTPUT_PER_M = 15.00
 
 
 @dataclass
-class ToolCallRecord:
+class ToolCallLog:
     iteration: int
     tool_name: str
     tool_input: dict[str, Any]
+    status: Literal["success", "error", "timeout"]
     duration_ms: float
-    status: str  # "success" | "error" | "timeout"
+    output_summary: str
     error_message: str | None = None
 
 
 @dataclass
 class AgentRunResult:
     final_answer: str
-    status: str  # "completed" | "max_iterations_reached"
+    status: Literal["completed", "max_iterations_reached", "blocked"]
     iterations_used: int
-    tool_logs: list[ToolCallRecord] = field(default_factory=list)
+    tool_logs: list[ToolCallLog] = field(default_factory=list)
     total_input_tokens: int = 0
     total_output_tokens: int = 0
+    cache_creation_tokens: int = 0
+    cache_read_tokens: int = 0
+    estimated_cost_usd: float = 0.0
+    guardrail_reason: str | None = None
 
-    def to_dict(self) -> dict[str, Any]:
-        return {
-            "final_answer": self.final_answer,
-            "status": self.status,
-            "iterations_used": self.iterations_used,
-            "tool_logs": [asdict(log) for log in self.tool_logs],
-            "total_input_tokens": self.total_input_tokens,
-            "total_output_tokens": self.total_output_tokens,
-        }
+
+def compute_run_cost_usd(
+    input_tokens: int,
+    output_tokens: int,
+    cache_creation_tokens: int = 0,
+    cache_read_tokens: int = 0,
+) -> float:
+    cost = (
+        (input_tokens / 1_000_000) * PRICE_INPUT_PER_M
+        + (cache_creation_tokens / 1_000_000) * PRICE_CACHE_WRITE_PER_M
+        + (cache_read_tokens / 1_000_000) * PRICE_CACHE_READ_PER_M
+        + (output_tokens / 1_000_000) * PRICE_OUTPUT_PER_M
+    )
+    return round(cost, 6)
 
 
 class TenderAgentOrchestrator:
-    """Production agent loop with max_iterations guard, per-tool timeout, error recovery, and structured logging."""
+    """Production orchestrator with guardrails, prompt caching, cost tracking, timeouts, and logging."""
 
     def __init__(
         self,
         executor: TenderToolExecutor | None = None,
         client: Any | None = None,
-        model: str = "claude-3-5-sonnet-20241022",
+        model: str = "claude-sonnet-4-20250514",
         max_iterations: int = 6,
-        tool_timeout_seconds: float = 10.0,
-        system_prompt: str = DEFAULT_AGENT_SYSTEM_PROMPT,
+        tool_timeout_seconds: float = 15.0,
+        enable_prompt_caching: bool = True,
+        guardrails: TenderGuardrails | None = None,
     ):
         self.executor = executor or TenderToolExecutor()
-        self._client = client
+        self.client = client or Anthropic(api_key=os.getenv("ANTHROPIC_API_KEY"))
         self.model = model
         self.max_iterations = max_iterations
         self.tool_timeout_seconds = tool_timeout_seconds
-        self.system_prompt = system_prompt
+        self.enable_prompt_caching = enable_prompt_caching
+        self.guardrails = guardrails or TenderGuardrails()
 
-    @property
-    def client(self) -> Any:
-        if self._client is None:
-            self._client = Anthropic(api_key=settings.ANTHROPIC_API_KEY)
-        return self._client
+    def _build_cached_system_and_tools(self) -> tuple[Any, list[dict[str, Any]]]:
+        if not self.enable_prompt_caching:
+            return PRODUCTION_SYSTEM_PROMPT, AGENT_TOOLS_SCHEMA
 
-    def _execute_tool_safely(
-        self, iteration: int, tool_name: str, tool_input: dict[str, Any]
-    ) -> tuple[str, bool, ToolCallRecord]:
-        start_time = time.perf_counter()
-        pool = ThreadPoolExecutor(max_workers=1)
-        future = pool.submit(self.executor.dispatch, tool_name, tool_input)
-        try:
-            output = future.result(timeout=self.tool_timeout_seconds)
-            duration_ms = round((time.perf_counter() - start_time) * 1000, 2)
-            record = ToolCallRecord(
-                iteration=iteration,
-                tool_name=tool_name,
-                tool_input=tool_input,
-                duration_ms=duration_ms,
-                status="success",
-            )
-            logger.info(
-                f"[Agent Tool OK] iter={iteration} tool={tool_name} duration_ms={duration_ms} input={json.dumps(tool_input, ensure_ascii=False)}"
-            )
-            return json.dumps(output, ensure_ascii=False), False, record
+        system_blocks = [
+            {
+                "type": "text",
+                "text": PRODUCTION_SYSTEM_PROMPT,
+                "cache_control": {"type": "ephemeral"},
+            }
+        ]
+        cached_tools = [dict(t) for t in AGENT_TOOLS_SCHEMA]
+        if cached_tools:
+            cached_tools[-1] = {**cached_tools[-1], "cache_control": {"type": "ephemeral"}}
+        return system_blocks, cached_tools
 
-        except FuturesTimeoutError:
-            future.cancel()
-            duration_ms = round((time.perf_counter() - start_time) * 1000, 2)
-            err_msg = f"Tool '{tool_name}' timed out after {self.tool_timeout_seconds}s."
-            record = ToolCallRecord(
-                iteration=iteration,
-                tool_name=tool_name,
-                tool_input=tool_input,
-                duration_ms=duration_ms,
-                status="timeout",
-                error_message=err_msg,
-            )
-            logger.warning(f"[Agent Tool TIMEOUT] iter={iteration} tool={tool_name} duration_ms={duration_ms}")
-            return json.dumps({"error": err_msg}), True, record
-
-        except Exception as exc:
-            duration_ms = round((time.perf_counter() - start_time) * 1000, 2)
-            err_msg = f"{type(exc).__name__}: {exc}"
-            record = ToolCallRecord(
-                iteration=iteration,
-                tool_name=tool_name,
-                tool_input=tool_input,
-                duration_ms=duration_ms,
-                status="error",
-                error_message=err_msg,
-            )
-            logger.error(f"[Agent Tool ERROR] iter={iteration} tool={tool_name} duration_ms={duration_ms} err={err_msg}")
-            return json.dumps({"error": err_msg}), True, record
-
-        finally:
-            pool.shutdown(wait=False, cancel_futures=True)
+    def _execute_tool_with_timeout(self, tool_name: str, tool_input: dict[str, Any]) -> dict[str, Any]:
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            future = pool.submit(self.executor.dispatch, tool_name, tool_input)
+            return future.result(timeout=self.tool_timeout_seconds)
 
     def run(self, user_goal: str) -> AgentRunResult:
-        messages: list[dict[str, Any]] = [{"role": "user", "content": user_goal}]
-        tool_logs: list[ToolCallRecord] = []
+        check = self.guardrails.validate_user_goal(user_goal)
+        if not check.allowed:
+            logger.warning("[Agent Guardrail BLOCKED] reason=%s", check.reason)
+            return AgentRunResult(
+                final_answer=check.reason,
+                status="blocked",
+                iterations_used=0,
+                guardrail_reason=check.reason,
+            )
+
+        messages: list[dict[str, Any]] = [{"role": "user", "content": check.sanitized_text}]
+        tool_logs: list[ToolCallLog] = []
         total_in = 0
         total_out = 0
+        cache_write = 0
+        cache_read = 0
+        system_payload, tools_payload = self._build_cached_system_and_tools()
 
         for iteration in range(1, self.max_iterations + 1):
             response = self.client.messages.create(
                 model=self.model,
-                max_tokens=1500,
-                temperature=0.0,
-                system=self.system_prompt,
-                tools=AGENT_TOOLS_SCHEMA,
+                max_tokens=1536,
+                system=system_payload,
+                tools=tools_payload,
                 messages=messages,
             )
             usage = getattr(response, "usage", None)
             if usage:
-                total_in += getattr(usage, "input_tokens", 0)
-                total_out += getattr(usage, "output_tokens", 0)
+                total_in += getattr(usage, "input_tokens", 0) or 0
+                total_out += getattr(usage, "output_tokens", 0) or 0
+                cache_write += getattr(usage, "cache_creation_input_tokens", 0) or 0
+                cache_read += getattr(usage, "cache_read_input_tokens", 0) or 0
 
             messages.append({"role": "assistant", "content": response.content})
 
@@ -158,6 +159,11 @@ class TenderAgentOrchestrator:
                 final_text = "\n".join(
                     block.text for block in response.content if getattr(block, "type", None) == "text"
                 ).strip()
+                cost = compute_run_cost_usd(total_in, total_out, cache_write, cache_read)
+                logger.info(
+                    "[Agent Completed] iterations=%d in=%d out=%d cache_read=%d cost_usd=%.6f",
+                    iteration, total_in, total_out, cache_read, cost,
+                )
                 return AgentRunResult(
                     final_answer=final_text,
                     status="completed",
@@ -165,34 +171,100 @@ class TenderAgentOrchestrator:
                     tool_logs=tool_logs,
                     total_input_tokens=total_in,
                     total_output_tokens=total_out,
+                    cache_creation_tokens=cache_write,
+                    cache_read_tokens=cache_read,
+                    estimated_cost_usd=cost,
                 )
 
             tool_results_blocks: list[dict[str, Any]] = []
             for block in response.content:
                 if getattr(block, "type", None) != "tool_use":
                     continue
-                result_str, is_error, record = self._execute_tool_safely(
-                    iteration=iteration,
-                    tool_name=block.name,
-                    tool_input=block.input,
-                )
-                tool_logs.append(record)
-                tool_results_blocks.append(
-                    {
-                        "type": "tool_result",
-                        "tool_use_id": block.id,
-                        "content": result_str,
-                        "is_error": is_error,
-                    }
-                )
+
+                start = time.perf_counter()
+                try:
+                    output = self._execute_tool_with_timeout(block.name, block.input)
+                    duration_ms = round((time.perf_counter() - start) * 1000, 2)
+                    serialized = json.dumps(output, ensure_ascii=False)
+                    tool_logs.append(
+                        ToolCallLog(
+                            iteration=iteration,
+                            tool_name=block.name,
+                            tool_input=block.input,
+                            status="success",
+                            duration_ms=duration_ms,
+                            output_summary=serialized[:240],
+                        )
+                    )
+                    logger.info(
+                        "[Agent Tool OK] iter=%d tool=%s duration_ms=%.2f input=%s",
+                        iteration, block.name, duration_ms, json.dumps(block.input, ensure_ascii=False),
+                    )
+                    tool_results_blocks.append(
+                        {"type": "tool_result", "tool_use_id": block.id, "content": serialized}
+                    )
+                except FuturesTimeoutError:
+                    duration_ms = round((time.perf_counter() - start) * 1000, 2)
+                    err_msg = f"Tool '{block.name}' timed out after {self.tool_timeout_seconds}s."
+                    tool_logs.append(
+                        ToolCallLog(
+                            iteration=iteration,
+                            tool_name=block.name,
+                            tool_input=block.input,
+                            status="timeout",
+                            duration_ms=duration_ms,
+                            output_summary="",
+                            error_message=err_msg,
+                        )
+                    )
+                    logger.error("[Agent Tool TIMEOUT] iter=%d tool=%s err=%s", iteration, block.name, err_msg)
+                    tool_results_blocks.append(
+                        {
+                            "type": "tool_result",
+                            "tool_use_id": block.id,
+                            "content": json.dumps({"error": err_msg}),
+                            "is_error": True,
+                        }
+                    )
+                except Exception as exc:
+                    duration_ms = round((time.perf_counter() - start) * 1000, 2)
+                    err_msg = f"{type(exc).__name__}: {exc}"
+                    tool_logs.append(
+                        ToolCallLog(
+                            iteration=iteration,
+                            tool_name=block.name,
+                            tool_input=block.input,
+                            status="error",
+                            duration_ms=duration_ms,
+                            output_summary="",
+                            error_message=err_msg,
+                        )
+                    )
+                    logger.error(
+                        "[Agent Tool ERROR] iter=%d tool=%s duration_ms=%.2f err=%s",
+                        iteration, block.name, duration_ms, err_msg,
+                    )
+                    tool_results_blocks.append(
+                        {
+                            "type": "tool_result",
+                            "tool_use_id": block.id,
+                            "content": json.dumps({"error": err_msg}),
+                            "is_error": True,
+                        }
+                    )
 
             messages.append({"role": "user", "content": tool_results_blocks})
 
+        cost = compute_run_cost_usd(total_in, total_out, cache_write, cache_read)
+        logger.warning("[Agent Max Iterations] reached max_iterations=%d cost_usd=%.6f", self.max_iterations, cost)
         return AgentRunResult(
-            final_answer="Arrêt de sécurité : nombre maximum d'itérations atteint avant la conclusion finale.",
+            final_answer="Limite maximale d'itérations atteinte avant la conclusion finale.",
             status="max_iterations_reached",
             iterations_used=self.max_iterations,
             tool_logs=tool_logs,
             total_input_tokens=total_in,
             total_output_tokens=total_out,
+            cache_creation_tokens=cache_write,
+            cache_read_tokens=cache_read,
+            estimated_cost_usd=cost,
         )
