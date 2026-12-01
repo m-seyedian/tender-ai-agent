@@ -2,6 +2,7 @@
 import logging
 import os
 import time
+import uuid
 from concurrent.futures import ThreadPoolExecutor, TimeoutError as FuturesTimeoutError
 from dataclasses import dataclass, field
 from typing import Any, Literal
@@ -30,7 +31,6 @@ Règles strictes :
 5. Réponds de manière structurée : Synthèse, Exigences & Critères d'élimination, Risques, Score, Recommandation finale."""
 
 
-# Claude Sonnet pricing per 1M tokens (USD)
 PRICE_INPUT_PER_M = 3.00
 PRICE_CACHE_WRITE_PER_M = 3.75
 PRICE_CACHE_READ_PER_M = 0.30
@@ -53,6 +53,8 @@ class AgentRunResult:
     final_answer: str
     status: Literal["completed", "max_iterations_reached", "blocked"]
     iterations_used: int
+    trace_id: str = ""
+    total_duration_ms: float = 0.0
     tool_logs: list[ToolCallLog] = field(default_factory=list)
     total_input_tokens: int = 0
     total_output_tokens: int = 0
@@ -60,6 +62,32 @@ class AgentRunResult:
     cache_read_tokens: int = 0
     estimated_cost_usd: float = 0.0
     guardrail_reason: str | None = None
+
+    def to_trace_dict(self) -> dict[str, Any]:
+        return {
+            "trace_id": self.trace_id,
+            "status": self.status,
+            "iterations_used": self.iterations_used,
+            "total_duration_ms": self.total_duration_ms,
+            "tokens": {
+                "input": self.total_input_tokens,
+                "output": self.total_output_tokens,
+                "cache_creation": self.cache_creation_tokens,
+                "cache_read": self.cache_read_tokens,
+            },
+            "estimated_cost_usd": self.estimated_cost_usd,
+            "steps": [
+                {
+                    "iteration": log.iteration,
+                    "tool_name": log.tool_name,
+                    "status": log.status,
+                    "duration_ms": log.duration_ms,
+                    "tool_input": log.tool_input,
+                    "error_message": log.error_message,
+                }
+                for log in self.tool_logs
+            ],
+        }
 
 
 def compute_run_cost_usd(
@@ -78,7 +106,7 @@ def compute_run_cost_usd(
 
 
 class TenderAgentOrchestrator:
-    """Production orchestrator with guardrails, prompt caching, cost tracking, timeouts, and logging."""
+    """Production orchestrator with guardrails, distributed tracing, prompt caching, and cost tracking."""
 
     def __init__(
         self,
@@ -120,16 +148,23 @@ class TenderAgentOrchestrator:
             return future.result(timeout=self.tool_timeout_seconds)
 
     def run(self, user_goal: str) -> AgentRunResult:
+        run_start = time.perf_counter()
+        trace_id = f"trc-{uuid.uuid4().hex[:8]}"
+
         check = self.guardrails.validate_user_goal(user_goal)
         if not check.allowed:
-            logger.warning("[Agent Guardrail BLOCKED] reason=%s", check.reason)
+            total_ms = round((time.perf_counter() - run_start) * 1000, 2)
+            logger.warning("[%s] [Guardrail BLOCKED] duration_ms=%.2f reason=%s", trace_id, total_ms, check.reason)
             return AgentRunResult(
                 final_answer=check.reason,
                 status="blocked",
                 iterations_used=0,
+                trace_id=trace_id,
+                total_duration_ms=total_ms,
                 guardrail_reason=check.reason,
             )
 
+        logger.info("[%s] [Agent Start] model=%s caching=%s", trace_id, self.model, self.enable_prompt_caching)
         messages: list[dict[str, Any]] = [{"role": "user", "content": check.sanitized_text}]
         tool_logs: list[ToolCallLog] = []
         total_in = 0
@@ -160,14 +195,17 @@ class TenderAgentOrchestrator:
                     block.text for block in response.content if getattr(block, "type", None) == "text"
                 ).strip()
                 cost = compute_run_cost_usd(total_in, total_out, cache_write, cache_read)
+                total_ms = round((time.perf_counter() - run_start) * 1000, 2)
                 logger.info(
-                    "[Agent Completed] iterations=%d in=%d out=%d cache_read=%d cost_usd=%.6f",
-                    iteration, total_in, total_out, cache_read, cost,
+                    "[%s] [Agent Completed] iterations=%d duration_ms=%.2f in=%d out=%d cache_read=%d cost_usd=%.6f",
+                    trace_id, iteration, total_ms, total_in, total_out, cache_read, cost,
                 )
                 return AgentRunResult(
                     final_answer=final_text,
                     status="completed",
                     iterations_used=iteration,
+                    trace_id=trace_id,
+                    total_duration_ms=total_ms,
                     tool_logs=tool_logs,
                     total_input_tokens=total_in,
                     total_output_tokens=total_out,
@@ -197,8 +235,8 @@ class TenderAgentOrchestrator:
                         )
                     )
                     logger.info(
-                        "[Agent Tool OK] iter=%d tool=%s duration_ms=%.2f input=%s",
-                        iteration, block.name, duration_ms, json.dumps(block.input, ensure_ascii=False),
+                        "[%s] [Tool OK] iter=%d tool=%s duration_ms=%.2f input=%s",
+                        trace_id, iteration, block.name, duration_ms, json.dumps(block.input, ensure_ascii=False),
                     )
                     tool_results_blocks.append(
                         {"type": "tool_result", "tool_use_id": block.id, "content": serialized}
@@ -217,7 +255,7 @@ class TenderAgentOrchestrator:
                             error_message=err_msg,
                         )
                     )
-                    logger.error("[Agent Tool TIMEOUT] iter=%d tool=%s err=%s", iteration, block.name, err_msg)
+                    logger.error("[%s] [Tool TIMEOUT] iter=%d tool=%s err=%s", trace_id, iteration, block.name, err_msg)
                     tool_results_blocks.append(
                         {
                             "type": "tool_result",
@@ -241,8 +279,8 @@ class TenderAgentOrchestrator:
                         )
                     )
                     logger.error(
-                        "[Agent Tool ERROR] iter=%d tool=%s duration_ms=%.2f err=%s",
-                        iteration, block.name, duration_ms, err_msg,
+                        "[%s] [Tool ERROR] iter=%d tool=%s duration_ms=%.2f err=%s",
+                        trace_id, iteration, block.name, duration_ms, err_msg,
                     )
                     tool_results_blocks.append(
                         {
@@ -256,11 +294,14 @@ class TenderAgentOrchestrator:
             messages.append({"role": "user", "content": tool_results_blocks})
 
         cost = compute_run_cost_usd(total_in, total_out, cache_write, cache_read)
-        logger.warning("[Agent Max Iterations] reached max_iterations=%d cost_usd=%.6f", self.max_iterations, cost)
+        total_ms = round((time.perf_counter() - run_start) * 1000, 2)
+        logger.warning("[%s] [Max Iterations] duration_ms=%.2f cost_usd=%.6f", trace_id, total_ms, cost)
         return AgentRunResult(
             final_answer="Limite maximale d'itérations atteinte avant la conclusion finale.",
             status="max_iterations_reached",
             iterations_used=self.max_iterations,
+            trace_id=trace_id,
+            total_duration_ms=total_ms,
             tool_logs=tool_logs,
             total_input_tokens=total_in,
             total_output_tokens=total_out,
