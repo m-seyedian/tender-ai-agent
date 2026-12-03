@@ -1,0 +1,380 @@
+﻿import os
+import re
+from typing import Any
+
+import httpx
+import streamlit as st
+
+API_BASE_URL = os.getenv("BACKEND_API_URL", "http://127.0.0.1:8000")
+
+st.set_page_config(
+    page_title="BOAMP Tender AI Agent",
+    page_icon="🎯",
+    layout="wide",
+)
+
+
+def init_session_state() -> None:
+    defaults: dict[str, Any] = {
+        "api_base_url": API_BASE_URL,
+        "selected_tender_id": "26-104520",
+        "sample_tenders": [],
+        "batch_results": None,
+        "agent_result": None,
+        "chat_history": [],
+        "ingested_files": [],
+    }
+    for key, value in defaults.items():
+        if key not in st.session_state:
+            st.session_state[key] = value
+
+
+def api_request(
+    method: str,
+    path: str,
+    *,
+    json_payload: dict[str, Any] | None = None,
+    files: dict[str, Any] | None = None,
+    data: dict[str, Any] | None = None,
+    timeout: float = 60.0,
+) -> tuple[bool, Any]:
+    url = f"{st.session_state.api_base_url.rstrip('/')}{path}"
+    try:
+        with httpx.Client(timeout=timeout) as client:
+            response = client.request(
+                method=method,
+                url=url,
+                json=json_payload,
+                files=files,
+                data=data,
+            )
+        if response.status_code >= 400:
+            try:
+                detail = response.json().get("detail", response.text)
+            except Exception:
+                detail = response.text
+            return False, f"Erreur HTTP {response.status_code}: {detail}"
+        return True, response.json()
+    except httpx.ConnectError:
+        return False, f"Impossible de joindre le serveur FastAPI sur {url}. Vérifiez qu'uvicorn est lancé."
+    except httpx.TimeoutException:
+        return False, "Délai d'attente dépassé lors de l'appel au serveur IA."
+    except Exception as exc:
+        return False, f"Erreur inattendue: {exc}"
+
+
+def extract_score_and_decision(text: str, steps: list[dict[str, Any]]) -> tuple[str, str]:
+    decision = "À ANALYSER"
+    upper = text.upper()
+    if "NO-GO" in upper or "NO GO" in upper:
+        decision = "NO-GO"
+    elif re.search(r"\bGO\b", upper):
+        decision = "GO"
+
+    score = "N/A"
+    for step in steps:
+        if step.get("tool_name") == "score_qualification":
+            match = re.search(r"(\d{1,3})\s*/\s*100", step.get("output_summary", ""))
+            if match:
+                score = f"{match.group(1)} / 100"
+                break
+    if score == "N/A":
+        match = re.search(r"(\d{1,3})\s*/\s*100", text)
+        if match:
+            score = f"{match.group(1)} / 100"
+
+    return score, decision
+
+
+init_session_state()
+
+# --- SIDEBAR ---
+with st.sidebar:
+    st.title("🎯 BOAMP Tender AI")
+    st.caption("Pipeline de qualification & analyse DCE")
+
+    st.session_state.api_base_url = st.text_input(
+        "URL Backend FastAPI",
+        value=st.session_state.api_base_url,
+    )
+
+    if st.button("Vérifier connexion API", use_container_width=True):
+        ok, health = api_request("GET", "/health", timeout=5.0)
+        if ok:
+            st.success(f"Connecté ({health.get('status')}) — v{health.get('version')}")
+        else:
+            st.error(health)
+
+    st.divider()
+    st.session_state.selected_tender_id = st.text_input(
+        "Marché actif (Tender ID)",
+        value=st.session_state.selected_tender_id,
+        help="Identifiant BOAMP utilisé pour l'évaluation Agent et le filtrage RAG.",
+    )
+
+    if st.button("Réinitialiser l'historique chat", use_container_width=True):
+        st.session_state.chat_history = []
+        st.rerun()
+
+st.header("Plateforme Intelligente d'Appels d'Offres (BOAMP)")
+st.markdown(
+    "**Étape 1 :** Détection & qualification automatique `Go / No-Go` par l'Agent IA.  \n"
+    "**Étape 2 :** Upload des pièces du DCE (`CCTP`, `RC`) des marchés `GO` et Q&A sourcé."
+)
+
+tab_radar, tab_deep_dive = st.tabs(
+    ["1. Radar & Qualification Auto (Go/No-Go)", "2. Analyse DCE & Q&A Sourcé (Marchés GO)"]
+)
+
+# ==============================================================================
+# TAB 1: DAILY RADAR & AGENT SCORECARD
+# ==============================================================================
+with tab_radar:
+    col_left, col_right = st.columns([1.1, 1.3], gap="large")
+
+    with col_left:
+        st.subheader("Flux BOAMP & Filtrage Rapide")
+        if st.button("Charger les appels d'offres du jour", use_container_width=True):
+            ok, data = api_request("GET", "/api/v1/tenders/samples", timeout=10.0)
+            if ok:
+                st.session_state.sample_tenders = data
+            else:
+                st.error(data)
+
+        if st.session_state.sample_tenders:
+            tenders = st.session_state.sample_tenders
+            st.info(f"{len(tenders)} appels d'offres chargés depuis le flux BOAMP.")
+
+            keywords_input = st.text_input(
+                "Mots-clés de filtrage (séparés par virgule)",
+                value="logiciel, cloud, data, cybersécurité, maintenance",
+            )
+            if st.button("Lancer le pré-filtrage automatique", use_container_width=True):
+                keywords = [k.strip() for k in keywords_input.split(",") if k.strip()]
+                payload = {
+                    "tenders": tenders,
+                    "criteria": {"keywords": keywords},
+                    "max_ai_calls": 3,
+                }
+                with st.spinner("Filtrage et scoring Gemini en cours..."):
+                    ok, batch_res = api_request("POST", "/tenders/batch", json_payload=payload, timeout=90.0)
+                if ok:
+                    st.session_state.batch_results = batch_res
+                else:
+                    st.error(batch_res)
+
+            for idx, item in enumerate(tenders):
+                t_id = item.get("idweb") or item.get("tender_id") or f"AO-{idx + 1}"
+                title = item.get("objet") or item.get("title") or "Appel d'offres sans titre"
+                deadline = item.get("datelimitereponse") or item.get("deadline") or "Non précisée"
+                with st.container(border=True):
+                    st.markdown(f"**`{t_id}`** — {title[:110]}")
+                    st.caption(f"Date limite : {deadline}")
+                    if st.button(f"Sélectionner {t_id}", key=f"sel_{idx}"):
+                        st.session_state.selected_tender_id = str(t_id)
+                        st.rerun()
+
+        if st.session_state.batch_results:
+            st.subheader("Résultats du pré-filtrage")
+            st.json(st.session_state.batch_results, expanded=False)
+
+    with col_right:
+        st.subheader("Agent Autonome de Qualification (Claude Tool-Use)")
+        default_prompt = (
+            f"Évalue complètement le marché public {st.session_state.selected_tender_id} "
+            "(délais, exigences CCTP, risques et score Go/No-Go)."
+        )
+        agent_query = st.text_area("Instruction pour l'agent", value=default_prompt, height=90)
+
+        if st.button("Exécuter l'évaluation autonome (Go/No-Go)", type="primary", use_container_width=True):
+            with st.spinner("L'agent orchestre les outils (délais, détails, analyse DCE, scoring)..."):
+                ok, res = api_request(
+                    "POST",
+                    "/agent/evaluate",
+                    json_payload={
+                        "query": agent_query,
+                        "tender_id": st.session_state.selected_tender_id,
+                    },
+                    timeout=90.0,
+                )
+            if ok:
+                st.session_state.agent_result = res
+            else:
+                st.error(res)
+
+        if st.session_state.agent_result:
+            res = st.session_state.agent_result
+            steps = res.get("steps", [])
+            score_str, decision = extract_score_and_decision(res.get("final_answer", ""), steps)
+
+            st.markdown("### Carte de Score & Décision")
+            m1, m2, m3, m4 = st.columns(4)
+            m1.metric("Décision", decision)
+            m2.metric("Score", score_str)
+            m3.metric("Durée", f"{res.get('total_duration_ms', 0)} ms")
+            m4.metric("Coût estimé", f"${res.get('estimated_cost_usd', 0):.4f}")
+
+            if decision == "GO":
+                st.success(
+                    f"Marché **{st.session_state.selected_tender_id}** qualifié **GO** — "
+                    "Passez à l'onglet **2. Analyse DCE & Q&A Sourcé** pour préparer la réponse."
+                )
+            elif decision == "NO-GO":
+                st.error(f"Marché **{st.session_state.selected_tender_id}** écarté (**NO-GO**).")
+
+            if res.get("status") == "blocked":
+                st.warning(f"Requête bloquée par Guardrails : {res.get('guardrail_reason')}")
+
+            st.markdown("### Outils appelés par l'Agent (Execution Trace)")
+            st.caption(f"Trace ID : `{res.get('trace_id')}` | Itérations : {res.get('iterations_used')}")
+            if steps:
+                for step in steps:
+                    status_icon = "✅" if step.get("status") == "success" else "⚠️"
+                    label = (
+                        f"{status_icon} Étape {step.get('iteration')} — "
+                        f"`{step.get('tool_name')}` ({step.get('duration_ms')} ms)"
+                    )
+                    with st.expander(label, expanded=False):
+                        st.write(step.get("output_summary", ""))
+                        if step.get("error_message"):
+                            st.error(step["error_message"])
+            else:
+                st.info("Aucun outil externe n'a été invoqué pour cette requête.")
+
+            st.markdown("### Synthèse détaillée de l'Agent")
+            st.markdown(res.get("final_answer", ""))
+
+
+# ==============================================================================
+# TAB 2: DOCUMENT INGESTION & GROUNDED Q&A WITH CITATIONS
+# ==============================================================================
+with tab_deep_dive:
+    st.subheader(f"Dossier Technique (DCE) — Marché `{st.session_state.selected_tender_id}`")
+
+    up_col1, up_col2, up_col3 = st.columns([2, 1, 1])
+    with up_col1:
+        uploaded_file = st.file_uploader(
+            "Importer une pièce du DCE (PDF ou DOCX)",
+            type=["pdf", "docx"],
+        )
+    with up_col2:
+        section_title = st.selectbox(
+            "Type de pièce",
+            options=["CCTP", "RC", "CCAP", "BPU", "Autre"],
+            index=0,
+        )
+    with up_col3:
+        budget_val = st.number_input("Budget estimé (€)", min_value=0.0, value=0.0, step=5000.0)
+
+    if st.button("Indexer le document dans le RAG", use_container_width=True):
+        if not uploaded_file:
+            st.warning("Veuillez d'abord sélectionner un fichier PDF ou DOCX.")
+        else:
+            files = {
+                "file": (
+                    uploaded_file.name,
+                    uploaded_file.getvalue(),
+                    uploaded_file.type or "application/octet-stream",
+                )
+            }
+            form_data: dict[str, Any] = {
+                "tender_id": st.session_state.selected_tender_id,
+                "section_title": section_title,
+            }
+            if budget_val > 0:
+                form_data["budget"] = str(budget_val)
+
+            with st.spinner("Extraction, découpage et vectorisation dans ChromaDB..."):
+                ok, ingest_res = api_request(
+                    "POST",
+                    "/documents/ingest",
+                    files=files,
+                    data=form_data,
+                    timeout=90.0,
+                )
+            if ok:
+                st.success(
+                    f"Fichier **{ingest_res['filename']}** indexé : "
+                    f"{ingest_res['pages_extracted']} pages, "
+                    f"{ingest_res['chunks_added']} nouveaux segments ajoutés."
+                )
+                st.session_state.ingested_files.append(ingest_res)
+            else:
+                st.error(ingest_res)
+
+    if st.session_state.ingested_files:
+        with st.expander("Documents indexés durant cette session", expanded=False):
+            for doc in st.session_state.ingested_files:
+                st.write(
+                    f"- **{doc['filename']}** (Marché `{doc['tender_id']}`) — "
+                    f"{doc['total_chunks']} chunks"
+                )
+
+    st.divider()
+    st.subheader("Questions / Réponses sur le DCE (avec Citations vérifiées)")
+
+    filter_by_tender = st.checkbox(
+        f"Restreindre la recherche au marché `{st.session_state.selected_tender_id}`",
+        value=True,
+    )
+
+    for msg in st.session_state.chat_history:
+        with st.chat_message(msg["role"]):
+            st.markdown(msg["content"])
+            if msg.get("citations"):
+                with st.expander(f"📚 Sources & Citations ({len(msg['citations'])})", expanded=False):
+                    for cit in msg["citations"]:
+                        st.markdown(
+                            f"**[Source {cit['source_index']}]** `{cit['source_file']}` — "
+                            f"Page {cit['page_number']} "
+                            f"({cit.get('section_title') or 'Section N/A'}) | "
+                            f"Score : `{cit['relevance_score']:.2f}`"
+                        )
+                        st.caption(f"« {cit['excerpt']} »")
+
+    user_question = st.chat_input(
+        "Posez une question précise (ex: Quelles sont les pénalités de retard ou certifications exigées ?)"
+    )
+
+    if user_question:
+        st.session_state.chat_history.append({"role": "user", "content": user_question})
+        with st.chat_message("user"):
+            st.markdown(user_question)
+
+        ask_payload: dict[str, Any] = {
+            "question": user_question,
+            "tender_id": st.session_state.selected_tender_id if filter_by_tender else None,
+            "top_k": 5,
+            "use_hybrid": True,
+            "use_rerank": True,
+        }
+
+        with st.chat_message("assistant"):
+            with st.spinner("Recherche hybride (BM25 + Vecteurs) et génération sourcée..."):
+                ok, ask_res = api_request("POST", "/ask", json_payload=ask_payload, timeout=60.0)
+
+            if ok:
+                answer_text = ask_res.get("answer", "")
+                citations = ask_res.get("citations", [])
+                st.markdown(answer_text)
+
+                if citations:
+                    with st.expander(f"📚 Sources & Citations ({len(citations)})", expanded=True):
+                        for cit in citations:
+                            st.markdown(
+                                f"**[Source {cit['source_index']}]** `{cit['source_file']}` — "
+                                f"Page {cit['page_number']} "
+                                f"({cit.get('section_title') or 'Section N/A'}) | "
+                                f"Score : `{cit['relevance_score']:.2f}`"
+                            )
+                            st.caption(f"« {cit['excerpt']} »")
+
+                st.session_state.chat_history.append(
+                    {
+                        "role": "assistant",
+                        "content": answer_text,
+                        "citations": citations,
+                    }
+                )
+            else:
+                st.error(ask_res)

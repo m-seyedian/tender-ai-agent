@@ -4,11 +4,12 @@ from pathlib import Path
 from typing import Any, Optional
 
 import chromadb
+from google import genai
 from langchain_chroma import Chroma
 from langchain_core.documents import Document
 from langchain_core.embeddings import Embeddings
-from langchain_google_genai import GoogleGenerativeAIEmbeddings
 
+from app.core.config import settings
 from app.schemas.document import DocumentChunk
 
 DEFAULT_CHROMA_DIR = Path("data/chroma_db")
@@ -22,16 +23,31 @@ def compute_chunk_hash(chunk: DocumentChunk) -> str:
     return hashlib.sha256(raw_key.encode("utf-8")).hexdigest()
 
 
+class GeminiGenAIEmbeddings(Embeddings):
+    """LangChain-compatible embeddings wrapper supporting both AIza and AQ. (Vertex Express) keys."""
+
+    def __init__(self, api_key: str, model: str = "gemini-embedding-001") -> None:
+        self.model = model
+        is_vertex_express = api_key.startswith("AQ.")
+        self.client = genai.Client(api_key=api_key, vertexai=is_vertex_express)
+
+    def embed_documents(self, texts: list[str]) -> list[list[float]]:
+        if not texts:
+            return []
+        response = self.client.models.embed_content(model=self.model, contents=texts)
+        return [item.values for item in response.embeddings]
+
+    def embed_query(self, text: str) -> list[float]:
+        response = self.client.models.embed_content(model=self.model, contents=text)
+        return response.embeddings[0].values
+
+
 def get_default_embeddings() -> Embeddings:
     """Instantiate Google Gemini Embeddings using environment credentials."""
-    api_key = os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")
+    api_key = settings.GEMINI_API_KEY or os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")
     if not api_key:
         raise ValueError("GEMINI_API_KEY or GOOGLE_API_KEY must be set in environment.")
-    return GoogleGenerativeAIEmbeddings(
-        model="models/gemini-embedding-001",
-        google_api_key=api_key,
-    )
-
+    return GeminiGenAIEmbeddings(api_key=api_key)
 
 class ChromaVectorStore:
     """Persistent ChromaDB wrapper with SHA-256 idempotent ingestion and metadata filtering."""
@@ -137,3 +153,4 @@ class ChromaVectorStore:
             merged_meta.setdefault("chunk_id", doc_id)
             docs.append(Document(page_content=text, metadata=merged_meta))
         return docs
+
