@@ -204,16 +204,31 @@ class GeminiAgentClientAdapter:
         gemini_contents = self._convert_messages(messages)
         gemini_tools = self._build_gemini_tools(tools)
 
-        response = self._genai_client.models.generate_content(
-            model=model,
-            contents=gemini_contents,
-            config=types.GenerateContentConfig(
-                system_instruction=system_text,
-                tools=gemini_tools,
-                temperature=0.1,
-                max_output_tokens=max_tokens,
-            ),
-        )
+        response = None
+        last_exc: Exception | None = None
+        for attempt in range(3):
+            try:
+                response = self._genai_client.models.generate_content(
+                    model=model,
+                    contents=gemini_contents,
+                    config=types.GenerateContentConfig(
+                        system_instruction=system_text,
+                        tools=gemini_tools,
+                        temperature=0.1,
+                        max_output_tokens=max_tokens,
+                    ),
+                )
+                break
+            except Exception as exc:
+                last_exc = exc
+                err_str = str(exc)
+                if ("503" in err_str or "429" in err_str or "UNAVAILABLE" in err_str) and attempt < 2:
+                    logger.warning("Gemini temporary overload (attempt %d/3), retrying in %ds...", attempt + 1, (attempt + 1) * 2)
+                    time.sleep((attempt + 1) * 2)
+                    continue
+                raise
+        if response is None and last_exc is not None:
+            raise last_exc
 
         content_blocks: list[Any] = []
         raw_parts: list[types.Part] = []
@@ -468,3 +483,4 @@ class TenderAgentOrchestrator:
             cache_read_tokens=cache_read,
             estimated_cost_usd=cost,
         )
+
