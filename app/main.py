@@ -89,3 +89,6 @@ app.include_router(search_router)
 
 from app.api.agent import router as agent_router
 app.include_router(agent_router)
+from app.api.webhooks import router as webhooks_router
+app.include_router(webhooks_router)
+
