@@ -5,13 +5,16 @@ import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor, TimeoutError as FuturesTimeoutError
 from dataclasses import dataclass, field
+from types import SimpleNamespace
 from typing import Any, Literal
 
-from anthropic import Anthropic
+from google import genai
+from google.genai import types
 
 from app.agent.guardrails import TenderGuardrails
 from app.agent.tool_executors import TenderToolExecutor
 from app.agent.tools import AGENT_TOOLS_SCHEMA
+from app.core.config import settings
 
 logger = logging.getLogger("app.agent.orchestrator")
 if not logger.handlers:
@@ -31,10 +34,10 @@ Règles strictes :
 5. Réponds de manière structurée : Synthèse, Exigences & Critères d'élimination, Risques, Score, Recommandation finale."""
 
 
-PRICE_INPUT_PER_M = 3.00
-PRICE_CACHE_WRITE_PER_M = 3.75
-PRICE_CACHE_READ_PER_M = 0.30
-PRICE_OUTPUT_PER_M = 15.00
+PRICE_INPUT_PER_M = 0.15
+PRICE_CACHE_WRITE_PER_M = 0.0
+PRICE_CACHE_READ_PER_M = 0.0375
+PRICE_OUTPUT_PER_M = 0.60
 
 
 @dataclass
@@ -105,21 +108,177 @@ def compute_run_cost_usd(
     return round(cost, 6)
 
 
+def _clean_schema_for_gemini(schema: dict[str, Any]) -> dict[str, Any]:
+    """Strip JSON schema keywords unsupported by Gemini FunctionDeclaration parameters."""
+    allowed_keys = {"type", "description", "properties", "required", "items", "enum"}
+    cleaned: dict[str, Any] = {}
+    for k, v in schema.items():
+        if k not in allowed_keys:
+            continue
+        if k == "properties" and isinstance(v, dict):
+            cleaned[k] = {prop_k: _clean_schema_for_gemini(prop_v) for prop_k, prop_v in v.items()}
+        elif k == "items" and isinstance(v, dict):
+            cleaned[k] = _clean_schema_for_gemini(v)
+        else:
+            cleaned[k] = v
+    return cleaned
+
+
+class GeminiAgentClientAdapter:
+    """Adapter wrapping google-genai so TenderAgentOrchestrator executes tool loops via Gemini."""
+
+    def __init__(self, api_key: str):
+        self._genai_client = genai.Client(api_key=api_key)
+        self.messages = self
+
+    def _build_gemini_tools(self, tools_payload: list[dict[str, Any]]) -> list[types.Tool]:
+        declarations = [
+            types.FunctionDeclaration(
+                name=tool["name"],
+                description=tool.get("description", ""),
+                parameters=_clean_schema_for_gemini(tool.get("input_schema", {"type": "object", "properties": {}})),
+            )
+            for tool in tools_payload
+        ]
+        return [types.Tool(function_declarations=declarations)]
+
+    def _convert_messages(self, messages: list[dict[str, Any]]) -> list[types.Content]:
+        contents: list[types.Content] = []
+        id_to_name: dict[str, str] = {}
+
+        for msg in messages:
+            role = msg["role"]
+            raw_content = msg["content"]
+
+            if isinstance(raw_content, str):
+                gemini_role = "user" if role == "user" else "model"
+                contents.append(types.Content(role=gemini_role, parts=[types.Part.from_text(text=raw_content)]))
+                continue
+
+            if role == "assistant":
+                raw_parts = getattr(raw_content, "_gemini_parts", None)
+                if raw_parts is not None:
+                    for block in raw_content:
+                        if getattr(block, "type", None) == "tool_use":
+                            id_to_name[block.id] = block.name
+                    contents.append(types.Content(role="model", parts=raw_parts))
+                else:
+                    parts: list[types.Part] = []
+                    for block in raw_content:
+                        b_type = getattr(block, "type", None)
+                        if b_type == "text" and getattr(block, "text", ""):
+                            parts.append(types.Part.from_text(text=block.text))
+                        elif b_type == "tool_use":
+                            id_to_name[block.id] = block.name
+                            parts.append(types.Part.from_function_call(name=block.name, args=block.input))
+                    if parts:
+                        contents.append(types.Content(role="model", parts=parts))
+            elif role == "user" and isinstance(raw_content, list):
+                parts = []
+                for item in raw_content:
+                    if item.get("type") == "tool_result":
+                        tool_name = id_to_name.get(item["tool_use_id"], "unknown_tool")
+                        try:
+                            parsed_resp = json.loads(item["content"])
+                        except Exception:
+                            parsed_resp = {"result": item["content"]}
+                        parts.append(types.Part.from_function_response(name=tool_name, response=parsed_resp))
+                if parts:
+                    contents.append(types.Content(role="user", parts=parts))
+
+        return contents
+
+    def create(
+        self,
+        model: str,
+        max_tokens: int,
+        system: Any,
+        tools: list[dict[str, Any]],
+        messages: list[dict[str, Any]],
+    ) -> Any:
+        system_text = (
+            system
+            if isinstance(system, str)
+            else "\n".join(blk.get("text", "") for blk in system if isinstance(blk, dict))
+        )
+        gemini_contents = self._convert_messages(messages)
+        gemini_tools = self._build_gemini_tools(tools)
+
+        response = self._genai_client.models.generate_content(
+            model=model,
+            contents=gemini_contents,
+            config=types.GenerateContentConfig(
+                system_instruction=system_text,
+                tools=gemini_tools,
+                temperature=0.1,
+                max_output_tokens=max_tokens,
+            ),
+        )
+
+        content_blocks: list[Any] = []
+        raw_parts: list[types.Part] = []
+        has_tool_call = False
+
+        if response.candidates and response.candidates[0].content and response.candidates[0].content.parts:
+            for part in response.candidates[0].content.parts:
+                raw_parts.append(part)
+                if getattr(part, "function_call", None):
+                    has_tool_call = True
+                    fc = part.function_call
+                    args_dict = dict(fc.args) if fc.args else {}
+                    content_blocks.append(
+                        SimpleNamespace(
+                            type="tool_use",
+                            id=f"call_{uuid.uuid4().hex[:12]}",
+                            name=fc.name,
+                            input=args_dict,
+                        )
+                    )
+                elif getattr(part, "text", None):
+                    content_blocks.append(SimpleNamespace(type="text", text=part.text))
+
+        class _ContentList(list):
+            pass
+
+        wrapped_content = _ContentList(content_blocks)
+        wrapped_content._gemini_parts = raw_parts
+
+        usage_meta = getattr(response, "usage_metadata", None)
+        usage = SimpleNamespace(
+            input_tokens=getattr(usage_meta, "prompt_token_count", 0) or 0,
+            output_tokens=getattr(usage_meta, "candidates_token_count", 0) or 0,
+            cache_creation_input_tokens=0,
+            cache_read_input_tokens=getattr(usage_meta, "cached_content_token_count", 0) or 0,
+        )
+
+        return SimpleNamespace(
+            stop_reason="tool_use" if has_tool_call else "end_turn",
+            content=wrapped_content,
+            usage=usage,
+        )
+
+
 class TenderAgentOrchestrator:
-    """Production orchestrator with guardrails, distributed tracing, prompt caching, and cost tracking."""
+    """Production orchestrator with guardrails, distributed tracing, and Gemini/Anthropic tool execution."""
 
     def __init__(
         self,
         executor: TenderToolExecutor | None = None,
         client: Any | None = None,
-        model: str = "claude-sonnet-4-20250514",
+        model: str = "gemini-2.5-flash",
         max_iterations: int = 6,
         tool_timeout_seconds: float = 15.0,
         enable_prompt_caching: bool = True,
         guardrails: TenderGuardrails | None = None,
     ):
         self.executor = executor or TenderToolExecutor()
-        self.client = client or Anthropic(api_key=os.getenv("ANTHROPIC_API_KEY"))
+        if client is not None:
+            self.client = client
+        else:
+            gemini_key = settings.GEMINI_API_KEY or os.getenv("GEMINI_API_KEY")
+            if not gemini_key:
+                raise ValueError("GEMINI_API_KEY is required to run TenderAgentOrchestrator.")
+            self.client = GeminiAgentClientAdapter(api_key=gemini_key)
         self.model = model
         self.max_iterations = max_iterations
         self.tool_timeout_seconds = tool_timeout_seconds
@@ -127,7 +286,7 @@ class TenderAgentOrchestrator:
         self.guardrails = guardrails or TenderGuardrails()
 
     def _build_cached_system_and_tools(self) -> tuple[Any, list[dict[str, Any]]]:
-        if not self.enable_prompt_caching:
+        if not self.enable_prompt_caching or isinstance(self.client, GeminiAgentClientAdapter):
             return PRODUCTION_SYSTEM_PROMPT, AGENT_TOOLS_SCHEMA
 
         system_blocks = [

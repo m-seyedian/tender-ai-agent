@@ -65,23 +65,33 @@ def api_request(
 
 def extract_score_and_decision(text: str, steps: list[dict[str, Any]]) -> tuple[str, str]:
     decision = "À ANALYSER"
-    upper = text.upper()
-    if "NO-GO" in upper or "NO GO" in upper:
-        decision = "NO-GO"
-    elif re.search(r"\bGO\b", upper):
-        decision = "GO"
-
     score = "N/A"
-    for step in steps:
+
+    for step in reversed(steps):
         if step.get("tool_name") == "score_qualification":
-            match = re.search(r"(\d{1,3})\s*/\s*100", step.get("output_summary", ""))
-            if match:
-                score = f"{match.group(1)} / 100"
-                break
+            summary = step.get("output_summary", "")
+            s_match = re.search(r'"score"\s*:\s*(\d+(?:\.\d+)?)', summary) or re.search(r"\b(\d{1,3})\s*/\s*100\b", summary)
+            if s_match:
+                score = f"{int(round(float(s_match.group(1))))} / 100"
+            d_match = re.search(r'"decision"\s*:\s*"(GO|NO-GO|REVIEW)"', summary, re.IGNORECASE)
+            if d_match:
+                decision = d_match.group(1).upper()
+            break
+
     if score == "N/A":
-        match = re.search(r"(\d{1,3})\s*/\s*100", text)
+        match = re.search(r"\b(\d{1,3})\s*/\s*100\b", text)
         if match:
             score = f"{match.group(1)} / 100"
+
+    if decision == "À ANALYSER":
+        cleaned = re.sub(r"GO\s*/\s*NO[\s-]?GO", "", text, flags=re.IGNORECASE)
+        upper = cleaned.upper()
+        if re.search(r"\bNO[\s-]?GO\b", upper):
+            decision = "NO-GO"
+        elif re.search(r"\bREVIEW\b", upper):
+            decision = "REVIEW"
+        elif re.search(r"\bGO\b", upper):
+            decision = "GO"
 
     return score, decision
 
