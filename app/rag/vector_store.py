@@ -28,7 +28,7 @@ class GeminiGenAIEmbeddings(Embeddings):
 
     def __init__(self, api_key: str, model: str = "gemini-embedding-001") -> None:
         self.model = model
-        is_vertex_express = api_key.startswith("AQ.")
+        is_vertex_express = False
         self.client = genai.Client(api_key=api_key, vertexai=is_vertex_express)
 
     def embed_documents(self, texts: list[str]) -> list[list[float]]:
