@@ -93,7 +93,7 @@ def receive_tender_from_n8n(
 
     quick_eval = analyzer.analyze_tender(tender_obj)
     score = quick_eval.relevance_score
-    decision = "GO" if score >= 8 else ("REVIEW" if score >= 5 else "NO-GO")
+    decision = "GO" if score >= 8 else ("REVIEW" if score >= 6 else "NO-GO")
     trace_id: Optional[str] = None
     raw_eval: dict[str, Any] = quick_eval.model_dump()
 

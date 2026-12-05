@@ -1,0 +1,193 @@
+﻿{
+  "name": "BOAMP Tender AI - Qualification & Notion Sync (On-Demand)",
+  "nodes": [
+    {
+      "parameters": {},
+      "id": "node-manual-trigger",
+      "name": "Manual Trigger (Demo & On-Demand)",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [220, 300]
+    },
+    {
+      "parameters": {
+        "pollTimes": {
+          "item": [
+            {
+              "mode": "everyHour"
+            }
+          ]
+        },
+        "databaseId": "={{ $env.NOTION_INBOX_DB_ID }}"
+      },
+      "id": "node-notion-trigger",
+      "name": "Notion Trigger (New Tender Row - Disabled by default)",
+      "type": "n8n-nodes-base.notionTrigger",
+      "typeVersion": 1,
+      "position": [220, 500],
+      "disabled": true
+    },
+    {
+      "parameters": {
+        "jsCode": "// Prépare un lot de 5 appels d'offres BOAMP (ou formate l'entrée Email/Notion)\nreturn [\n  {\n    json: {\n      tender_id: \"26-104520\",\n      title: \"Maintenance et hébergement souverain SecNumCloud d'une plateforme SI\",\n      buyer: \"Ministère de l'Intérieur - SGAMI\",\n      department: \"75\",\n      cpv_codes: [\"72267100\", \"72000000\"],\n      deadline: \"2026-12-18T12:00:00Z\",\n      market_type: \"SERVICES\",\n      estimated_budget_eur: 450000,\n      summary_text: \"Infogérance cloud souverain qualifié SecNumCloud, supervision 24/7, GTR 4h, certification ISO 27001 exigée.\",\n      run_full_agent: false,\n      workflow_execution_id: $execution.id\n    }\n  },\n  {\n    json: {\n      tender_id: \"26-104521\",\n      title: \"Audit de sécurité, pentest et mise en place d'un SOC managé 24/7\",\n      buyer: \"Région Île-de-France\",\n      department: \"93\",\n      cpv_codes: [\"72800000\"],\n      deadline: \"2026-12-22T17:00:00Z\",\n      market_type: \"SERVICES\",\n      estimated_budget_eur: 320000,\n      summary_text: \"Prestations d'audit cybersécurité PASSI, détection d'incidents SOC et remédiation sur infrastructure hybride.\",\n      run_full_agent: false,\n      workflow_execution_id: $execution.id\n    }\n  }\n];"
+      },
+      "id": "node-prepare-payload",
+      "name": "Normalize Tender Payload",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [480, 300]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.FASTAPI_BASE_URL || 'http://127.0.0.1:8000' }}/webhooks/n8n/tender",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            },
+            {
+              "name": "X-Webhook-Secret",
+              "value": "={{ $env.N8N_WEBHOOK_SECRET || '' }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json) }}",
+        "options": {
+          "timeout": 60000
+        }
+      },
+      "id": "node-http-fastapi",
+      "name": "FastAPI AI Qualification Webhook",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [740, 300],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 4000,
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "boolean": [
+            {
+              "value1": "={{ $json.notify_team }}",
+              "value2": true
+            }
+          ]
+        }
+      },
+      "id": "node-if-go",
+      "name": "Filter GO / REVIEW Tenders",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [1000, 240]
+    },
+    {
+      "parameters": {
+        "resource": "databasePage",
+        "databaseId": "={{ $env.NOTION_RESULTS_DB_ID }}",
+        "title": "={{ $json.tender_id }} — {{ $json.decision }} ({{ $json.relevance_score }}/10)",
+        "propertiesUi": {
+          "propertyValues": [
+            {
+              "key": "Tender ID|rich_text",
+              "textContent": "={{ $json.tender_id }}"
+            },
+            {
+              "key": "Decision|select",
+              "selectValue": "={{ $json.decision }}"
+            },
+            {
+              "key": "Score|number",
+              "numberValue": "={{ $json.relevance_score }}"
+            },
+            {
+              "key": "Summary|rich_text",
+              "textContent": "={{ $json.notification_message }}"
+            }
+          ]
+        }
+      },
+      "id": "node-notion-create",
+      "name": "Save Qualification to Notion",
+      "type": "n8n-nodes-base.notion",
+      "typeVersion": 2.2,
+      "position": [1260, 180],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000
+    },
+    {
+      "parameters": {
+        "jsCode": "// Gestion centralisée des erreurs API (timeout, serveur éteint, 503)\nreturn items.map(item => ({\n  json: {\n    status: \"error_logged\",\n    failed_tender_id: item.json.tender_id || \"unknown\",\n    error_message: item.json.error?.message || \"FastAPI unreachable after 3 retries\",\n    timestamp: new Date().toISOString()\n  }\n}));"
+      },
+      "id": "node-error-handler",
+      "name": "Error Handler & Dead-Letter Log",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1000, 440]
+    }
+  ],
+  "connections": {
+    "Manual Trigger (Demo & On-Demand)": {
+      "main": [
+        [
+          {
+            "node": "Normalize Tender Payload",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalize Tender Payload": {
+      "main": [
+        [
+          {
+            "node": "FastAPI AI Qualification Webhook",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "FastAPI AI Qualification Webhook": {
+      "main": [
+        [
+          {
+            "node": "Filter GO / REVIEW Tenders",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Error Handler & Dead-Letter Log",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Filter GO / REVIEW Tenders": {
+      "main": [
+        [
+          {
+            "node": "Save Qualification to Notion",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  }
+}
