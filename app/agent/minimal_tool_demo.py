@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from anthropic import Anthropic
+
 from app.core.config import settings
 
 # Pricing per 1M tokens (USD) for claude-sonnet-4-5

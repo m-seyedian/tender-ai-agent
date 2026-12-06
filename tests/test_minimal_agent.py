@@ -1,5 +1,6 @@
 ﻿from app.agent.minimal_tool_demo import OfflineMockAnthropicClient, run_minimal_tool_loop
 
+
 def test_minimal_claude_tool_use_loop():
     client = OfflineMockAnthropicClient()
     result = run_minimal_tool_loop('Quelle est la date limite du marché 26-104520 ?', client=client)

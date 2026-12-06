@@ -1,7 +1,7 @@
 ﻿import hashlib
 import os
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any
 
 import chromadb
 from google import genai
@@ -56,7 +56,7 @@ class ChromaVectorStore:
         self,
         persist_directory: str | Path = DEFAULT_CHROMA_DIR,
         collection_name: str = DEFAULT_COLLECTION_NAME,
-        embedding_function: Optional[Embeddings] = None,
+        embedding_function: Embeddings | None = None,
     ) -> None:
         self.persist_directory = Path(persist_directory)
         self.persist_directory.mkdir(parents=True, exist_ok=True)
@@ -121,11 +121,11 @@ class ChromaVectorStore:
         self,
         query: str,
         k: int = 4,
-        tender_id: Optional[str] = None,
-        metadata_filter: Optional[dict[str, Any]] = None,
+        tender_id: str | None = None,
+        metadata_filter: dict[str, Any] | None = None,
     ) -> list[Document]:
         """Search relevant chunks with optional tender_id or custom Chroma metadata filter."""
-        where_clause: Optional[dict[str, Any]] = None
+        where_clause: dict[str, Any] | None = None
         if tender_id and metadata_filter:
             where_clause = {"$and": [{"tender_id": tender_id}, metadata_filter]}
         elif tender_id:
@@ -140,7 +140,7 @@ class ChromaVectorStore:
         collection = self._client.get_or_create_collection(name=self.collection_name)
         return collection.count()
 
-    def get_documents(self, where_clause: Optional[dict[str, Any]] = None) -> list[Document]:
+    def get_documents(self, where_clause: dict[str, Any] | None = None) -> list[Document]:
         """Fetch stored LangChain Documents matching an optional ChromaDB metadata filter."""
         collection = self._client.get_or_create_collection(name=self.collection_name)
         raw = collection.get(where=where_clause, include=["documents", "metadatas"])

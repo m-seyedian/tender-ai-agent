@@ -6,7 +6,7 @@ import re
 import tempfile
 from collections import Counter
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -178,7 +178,7 @@ def run_benchmark(output_path: Path = RESULTS_MD_PATH) -> tuple[EvalMetrics, Eva
         del retriever, store
         gc.collect()
 
-    timestamp = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+    timestamp = datetime.now(UTC).strftime("%Y-%m-%d %H:%M UTC")
     md_lines = [
         "# RAG Retrieval Evaluation Report (`Hit-rate@k` & `MRR`)",
         "",

@@ -1,5 +1,5 @@
 ﻿import re
-from typing import Any, Literal, Optional
+from typing import Any, Literal
 
 from langchain_core.documents import Document
 from rank_bm25 import BM25Okapi
@@ -21,10 +21,10 @@ def _tokenize(text: str) -> list[str]:
 
 
 def build_chroma_where(
-    tender_id: Optional[str] = None,
-    section_title: Optional[str] = None,
-    file_type: Optional[Literal["pdf", "docx"]] = None,
-) -> Optional[dict[str, Any]]:
+    tender_id: str | None = None,
+    section_title: str | None = None,
+    file_type: Literal["pdf", "docx"] | None = None,
+) -> dict[str, Any] | None:
     """Build a valid ChromaDB where filter dictionary from optional metadata fields."""
     conditions: list[dict[str, Any]] = []
     if tender_id:
@@ -61,14 +61,14 @@ def _extract_doc_id(doc: Document) -> str:
 class HybridTenderRetriever:
     """Hybrid retriever combining ChromaDB semantic search, BM25 lexical search (RRF), and lightweight re-ranking."""
 
-    def __init__(self, vector_store: Optional[ChromaVectorStore] = None, rrf_k: int = 60) -> None:
+    def __init__(self, vector_store: ChromaVectorStore | None = None, rrf_k: int = 60) -> None:
         self.vector_store = vector_store or ChromaVectorStore()
         self.rrf_k = rrf_k
 
     def _bm25_search(
         self,
         query: str,
-        where_clause: Optional[dict[str, Any]],
+        where_clause: dict[str, Any] | None,
         top_n: int,
     ) -> list[Document]:
         corpus_docs = self.vector_store.get_documents(where_clause=where_clause)

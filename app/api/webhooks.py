@@ -1,6 +1,7 @@
 ﻿import os
-from datetime import datetime, timezone
-from typing import Any, Literal, Optional
+from datetime import UTC, datetime
+from typing import Any, Literal
+
 from fastapi import APIRouter, Depends, Header, HTTPException, status
 from pydantic import BaseModel, Field
 
@@ -21,18 +22,18 @@ class N8nTenderWebhookPayload(BaseModel):
     tender_id: str = Field(..., min_length=2, description="Identifiant BOAMP (ex: 26-104520)")
     title: str = Field(..., min_length=3, description="Objet / intitulé du marché public")
     buyer: str = Field(default="Acheteur public non précisé", description="Organisme acheteur")
-    department: Optional[str] = Field(default=None, description="Code département (ex: 75, 92)")
+    department: str | None = Field(default=None, description="Code département (ex: 75, 92)")
     cpv_codes: list[str] = Field(default_factory=list, description="Codes CPV extraits")
-    publication_date: Optional[str] = Field(default=None, description="Date de parution (YYYY-MM-DD)")
-    deadline: Optional[str] = Field(default=None, description="Date limite de réponse (ISO-8601)")
-    market_type: Optional[str] = Field(default="SERVICES", description="TRAVAUX, SERVICES ou FOURNITURES")
-    estimated_budget_eur: Optional[float] = Field(default=None, description="Budget estimé en EUR")
-    summary_text: Optional[str] = Field(default=None, description="Texte brut ou résumé de l'avis")
+    publication_date: str | None = Field(default=None, description="Date de parution (YYYY-MM-DD)")
+    deadline: str | None = Field(default=None, description="Date limite de réponse (ISO-8601)")
+    market_type: str | None = Field(default="SERVICES", description="TRAVAUX, SERVICES ou FOURNITURES")
+    estimated_budget_eur: float | None = Field(default=None, description="Budget estimé en EUR")
+    summary_text: str | None = Field(default=None, description="Texte brut ou résumé de l'avis")
     run_full_agent: bool = Field(
         default=False,
         description="Si True, déclenche l'agent autonome complet en plus du scoring rapide.",
     )
-    workflow_execution_id: Optional[str] = Field(
+    workflow_execution_id: str | None = Field(
         default=None,
         description="ID d'exécution n8n ({{ $execution.id }}) pour traçabilité",
     )
@@ -45,12 +46,12 @@ class N8nWebhookResponse(BaseModel):
     relevance_score: int
     notify_team: bool
     notification_message: str
-    agent_trace_id: Optional[str] = None
+    agent_trace_id: str | None = None
     processed_at_utc: str
     raw_evaluation: dict[str, Any] = Field(default_factory=dict)
 
 
-def verify_n8n_secret(x_webhook_secret: Optional[str] = Header(default=None)) -> None:
+def verify_n8n_secret(x_webhook_secret: str | None = Header(default=None)) -> None:
     expected = os.getenv("N8N_WEBHOOK_SECRET")
     if expected and x_webhook_secret != expected:
         raise HTTPException(
@@ -77,7 +78,7 @@ def receive_tender_from_n8n(
         payload.run_full_agent,
     )
 
-    pub_date = payload.publication_date or datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    pub_date = payload.publication_date or datetime.now(UTC).strftime("%Y-%m-%d")
 
     tender_obj = TenderBase(
         id_annonce=payload.tender_id,
@@ -94,7 +95,7 @@ def receive_tender_from_n8n(
     quick_eval = analyzer.analyze_tender(tender_obj)
     score = quick_eval.relevance_score
     decision = "GO" if score >= 8 else ("REVIEW" if score >= 6 else "NO-GO")
-    trace_id: Optional[str] = None
+    trace_id: str | None = None
     raw_eval: dict[str, Any] = quick_eval.model_dump()
 
     if payload.run_full_agent:
@@ -120,6 +121,6 @@ def receive_tender_from_n8n(
         notify_team=notify,
         notification_message=msg,
         agent_trace_id=trace_id,
-        processed_at_utc=datetime.now(timezone.utc).isoformat(),
+        processed_at_utc=datetime.now(UTC).isoformat(),
         raw_evaluation=raw_eval,
     )

@@ -1,5 +1,4 @@
 ﻿import asyncio
-from typing import List
 
 from app.cleaner.normalizer import clean_text, extract_amount_eur, normalize_date
 from app.cleaner.validator import CompanyFilterCriteria, evaluate_tender_eligibility
@@ -105,7 +104,7 @@ async def _analyze_with_semaphore(
 
 
 async def process_tenders_batch(
-    tenders: List[RawTenderInput],
+    tenders: list[RawTenderInput],
     criteria: FilterCriteriaSchema,
     max_ai_calls: int,
     analyzer: GeminiTenderAnalyzer,
@@ -125,7 +124,7 @@ async def process_tenders_batch(
     ai_results_list = await asyncio.gather(*ai_tasks)
     ai_results_by_key = {res.matching_key: res for res in ai_results_list}
 
-    final_results: List[BatchTenderItemResult] = []
+    final_results: list[BatchTenderItemResult] = []
     for cleaned in cleaned_list:
         if not cleaned.is_eligible:
             final_results.append(

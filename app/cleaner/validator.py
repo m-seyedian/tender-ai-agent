@@ -1,5 +1,4 @@
 ﻿from dataclasses import dataclass, field
-from typing import Dict, List, Optional
 
 from app.cleaner.extractor import count_keyword_matches, extract_cpv_codes
 from app.cleaner.normalizer import clean_text
@@ -8,9 +7,9 @@ from app.cleaner.normalizer import clean_text
 @dataclass
 class CompanyFilterCriteria:
     """Critères de ciblage de l'entreprise pour filtrer les appels d'offres avant l'IA."""
-    allowed_departments: List[str] = field(default_factory=list)
-    target_cpv_prefixes: List[str] = field(default_factory=list)
-    keywords: List[str] = field(default_factory=list)
+    allowed_departments: list[str] = field(default_factory=list)
+    target_cpv_prefixes: list[str] = field(default_factory=list)
+    keywords: list[str] = field(default_factory=list)
     min_keyword_mentions: int = 1
 
 
@@ -21,10 +20,10 @@ class ValidationResult:
     is_eligible: bool
     is_department_matched: bool
     is_cpv_matched: bool
-    extracted_cpv_codes: List[str]
-    matched_keywords: Dict[str, int]
+    extracted_cpv_codes: list[str]
+    matched_keywords: dict[str, int]
     total_keyword_mentions: int
-    rejection_reason: Optional[str] = None
+    rejection_reason: str | None = None
 
 
 def build_matching_key(idweb: str) -> str:
@@ -38,9 +37,9 @@ def build_matching_key(idweb: str) -> str:
 def evaluate_tender_eligibility(
     idweb: str,
     title: str,
-    description: Optional[str],
-    department: Optional[str],
-    raw_cpv_codes: Optional[List[str]],
+    description: str | None,
+    department: str | None,
+    raw_cpv_codes: list[str] | None,
     criteria: CompanyFilterCriteria,
 ) -> ValidationResult:
     """Évalue si un appel d'offres correspond aux critères de l'entreprise (équivalent Filter_Market_BOAMP)."""

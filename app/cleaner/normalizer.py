@@ -1,10 +1,9 @@
 ﻿import html
 import re
 from datetime import datetime
-from typing import Optional
 
 
-def clean_text(raw_text: Optional[str]) -> str:
+def clean_text(raw_text: str | None) -> str:
     """Nettoie un texte brut (entités HTML, balises, retours à la ligne et espaces multiples)."""
     if not raw_text:
         return ""
@@ -14,7 +13,7 @@ def clean_text(raw_text: Optional[str]) -> str:
     return text.strip()
 
 
-def normalize_date(date_str: Optional[str]) -> Optional[str]:
+def normalize_date(date_str: str | None) -> str | None:
     """Convertit différents formats de date (ISO, français DD/MM/YYYY) vers YYYY-MM-DD."""
     if not date_str:
         return None
@@ -40,7 +39,7 @@ def normalize_date(date_str: Optional[str]) -> Optional[str]:
     return None
 
 
-def extract_amount_eur(text: Optional[str]) -> Optional[float]:
+def extract_amount_eur(text: str | None) -> float | None:
     """Extrait le premier montant financier en euros depuis un texte (ex: '150 000,50 € HT' -> 150000.5)."""
     if not text:
         return None

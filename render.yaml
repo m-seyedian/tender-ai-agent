@@ -1,0 +1,13 @@
+services:
+  - type: web
+    name: boamp-tender-ai-api
+    runtime: docker
+    plan: free
+    healthCheckPath: /health
+    envVars:
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: N8N_WEBHOOK_SECRET
+        sync: false
+      - key: ENV
+        value: production

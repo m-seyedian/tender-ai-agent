@@ -1,7 +1,6 @@
 ﻿import shutil
 import tempfile
 from pathlib import Path
-from typing import Optional
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile, status
 
@@ -47,9 +46,9 @@ def get_qa_engine() -> TenderQAEngine:
 async def ingest_document(
     file: UploadFile = File(..., description="PDF or DOCX tender document"),
     tender_id: str = Form(..., min_length=1, description="Unique BOAMP or internal tender ID"),
-    section_title: Optional[str] = Form(default=None, description="Optional section label (e.g., CCTP, RC, BPU)"),
-    deadline: Optional[str] = Form(default=None, description="Submission deadline (YYYY-MM-DD)"),
-    budget: Optional[float] = Form(default=None, ge=0, description="Estimated budget in EUR"),
+    section_title: str | None = Form(default=None, description="Optional section label (e.g., CCTP, RC, BPU)"),
+    deadline: str | None = Form(default=None, description="Submission deadline (YYYY-MM-DD)"),
+    budget: float | None = Form(default=None, ge=0, description="Estimated budget in EUR"),
     pipeline: TenderIngestionPipeline = Depends(get_ingestion_pipeline),
 ) -> IngestResponse:
     if not file.filename:

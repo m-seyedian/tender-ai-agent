@@ -6,6 +6,7 @@ Trigger -> Normalisation -> HTTP Request (avec Retry) -> Décision Go/No-Go -> P
 import os
 import sys
 import time
+
 import httpx
 
 BACKEND_URL = os.getenv("BACKEND_API_URL", "http://127.0.0.1:8000")

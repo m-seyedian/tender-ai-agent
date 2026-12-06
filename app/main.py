@@ -1,6 +1,6 @@
 ﻿import json
 from pathlib import Path
-from typing import List
+
 from fastapi import Depends, FastAPI, HTTPException, Request, status
 from fastapi.responses import JSONResponse
 
@@ -40,7 +40,7 @@ app.include_router(core_router)
 SAMPLE_DATA_PATH = Path("data/sample_boamp_tenders.json")
 
 
-def load_sample_tenders() -> List[TenderBase]:
+def load_sample_tenders() -> list[TenderBase]:
     if not SAMPLE_DATA_PATH.exists():
         raise FileNotFoundError("Fichier de données de test introuvable.")
     raw_data = json.loads(SAMPLE_DATA_PATH.read_text(encoding="utf-8"))
@@ -57,7 +57,7 @@ def root_status():
     }
 
 
-@app.get("/api/v1/tenders/samples", response_model=List[TenderBase], tags=["Appels d'offres"])
+@app.get("/api/v1/tenders/samples", response_model=list[TenderBase], tags=["Appels d'offres"])
 def get_sample_tenders():
     """Retourne les 10 appels d'offres anonymisés avec génération automatique des liens PDF"""
     return load_sample_tenders()
@@ -82,13 +82,17 @@ def analyze_sample_tender(
 
     return analyzer.analyze_tender(tenders[index])
 
-from app.api.documents import router as documents_router, search_router
+from app.api.documents import router as documents_router
+from app.api.documents import search_router
+
 app.include_router(documents_router)
 app.include_router(search_router)
 
 
 from app.api.agent import router as agent_router
+
 app.include_router(agent_router)
 from app.api.webhooks import router as webhooks_router
+
 app.include_router(webhooks_router)
 

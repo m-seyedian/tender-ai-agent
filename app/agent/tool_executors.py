@@ -1,4 +1,4 @@
-﻿from datetime import datetime, timezone
+﻿from datetime import UTC, datetime
 from typing import Any
 
 from app.cleaner.normalizer import clean_text, normalize_date
@@ -122,15 +122,15 @@ class TenderToolExecutor:
 
         deadline_dt = datetime.fromisoformat(norm_deadline.replace("Z", "+00:00"))
         if deadline_dt.tzinfo is None:
-            deadline_dt = deadline_dt.replace(tzinfo=timezone.utc)
+            deadline_dt = deadline_dt.replace(tzinfo=UTC)
 
         if reference_date:
             norm_ref = normalize_date(reference_date) or reference_date
             now_dt = datetime.fromisoformat(norm_ref.replace("Z", "+00:00"))
             if now_dt.tzinfo is None:
-                now_dt = now_dt.replace(tzinfo=timezone.utc)
+                now_dt = now_dt.replace(tzinfo=UTC)
         else:
-            now_dt = datetime.now(timezone.utc)
+            now_dt = datetime.now(UTC)
 
         days_remaining = round((deadline_dt - now_dt).total_seconds() / 86400, 2)
         if days_remaining < 0:
@@ -215,6 +215,7 @@ class TenderToolExecutor:
     ) -> dict[str, Any]:
         import re
         import unicodedata
+
         from app.agent.guardrails import TenderGuardrails
 
         def _fold(val: str) -> str:

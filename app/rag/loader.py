@@ -1,6 +1,5 @@
 ﻿import re
 from pathlib import Path
-from typing import List, Optional
 
 from docx import Document as DocxDocument
 from pypdf import PdfReader
@@ -20,7 +19,7 @@ def _clean_extracted_text(text: str) -> str:
         return ""
     lines = [re.sub(r"[ \t]+", " ", line).strip() for line in text.splitlines()]
     # Supprime les lignes vides consécutives (garde au maximum un saut de paragraphe)
-    cleaned_lines: List[str] = []
+    cleaned_lines: list[str] = []
     previous_empty = False
     for line in lines:
         if not line:
@@ -33,7 +32,7 @@ def _clean_extracted_text(text: str) -> str:
     return "\n".join(cleaned_lines).strip()
 
 
-def _detect_section_title(text: str) -> Optional[str]:
+def _detect_section_title(text: str) -> str | None:
     """Extracts the first probable heading from a block of text."""
     match = HEADING_PATTERN.search(text)
     if match:
@@ -41,11 +40,11 @@ def _detect_section_title(text: str) -> Optional[str]:
     return None
 
 
-def _load_pdf(file_path: Path) -> List[DocumentPage]:
+def _load_pdf(file_path: Path) -> list[DocumentPage]:
     """Extracts text page-by-page from a PDF file with exact 1-based page numbers."""
     reader = PdfReader(str(file_path))
-    pages: List[DocumentPage] = []
-    last_known_section: Optional[str] = None
+    pages: list[DocumentPage] = []
+    last_known_section: str | None = None
 
     for page_idx, page in enumerate(reader.pages, start=1):
         raw_text = page.extract_text() or ""
@@ -72,13 +71,13 @@ def _load_pdf(file_path: Path) -> List[DocumentPage]:
     return pages
 
 
-def _load_docx(file_path: Path) -> List[DocumentPage]:
+def _load_docx(file_path: Path) -> list[DocumentPage]:
     """Extracts text grouped by headings from a DOCX file, including table rows."""
     doc = DocxDocument(str(file_path))
-    sections: List[DocumentPage] = []
+    sections: list[DocumentPage] = []
 
-    current_title: Optional[str] = "Introduction"
-    current_lines: List[str] = []
+    current_title: str | None = "Introduction"
+    current_lines: list[str] = []
     section_index = 1
 
     def flush_section() -> None:
@@ -113,7 +112,7 @@ def _load_docx(file_path: Path) -> List[DocumentPage]:
 
     # Extraction des tableaux éventuels (ex: bordereaux de prix, plannings)
     for table in doc.tables:
-        table_rows: List[str] = []
+        table_rows: list[str] = []
         for row in table.rows:
             cells = [cell.text.strip().replace("\n", " ") for cell in row.cells if cell.text.strip()]
             if cells:
@@ -125,7 +124,7 @@ def _load_docx(file_path: Path) -> List[DocumentPage]:
     return sections
 
 
-def load_document(file_path: str | Path) -> List[DocumentPage]:
+def load_document(file_path: str | Path) -> list[DocumentPage]:
     """
     Unified loader for PDF and DOCX files.
 

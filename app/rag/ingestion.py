@@ -1,5 +1,4 @@
 ﻿from pathlib import Path
-from typing import Optional
 
 from app.rag.chunker import RecursiveTextChunker
 from app.rag.loader import load_document
@@ -12,7 +11,7 @@ class TenderIngestionPipeline:
 
     def __init__(
         self,
-        vector_store: Optional[ChromaVectorStore] = None,
+        vector_store: ChromaVectorStore | None = None,
         chunk_size: int = 1000,
         chunk_overlap: int = 200,
     ) -> None:

@@ -1,4 +1,5 @@
-﻿from typing import Literal, Optional
+﻿from typing import Literal
+
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, Field
 
@@ -9,7 +10,7 @@ router = APIRouter(prefix="/agent", tags=["Autonomous Agent"])
 
 class AgentEvaluateRequest(BaseModel):
     query: str = Field(..., min_length=3, description="Instruction d'évaluation pour l'agent autonome")
-    tender_id: Optional[str] = Field(default=None, description="Identifiant BOAMP optionnel (ex: 26-104520)")
+    tender_id: str | None = Field(default=None, description="Identifiant BOAMP optionnel (ex: 26-104520)")
 
 
 class ToolStepResponse(BaseModel):
@@ -18,7 +19,7 @@ class ToolStepResponse(BaseModel):
     status: Literal["success", "error", "timeout"]
     duration_ms: float
     output_summary: str
-    error_message: Optional[str] = None
+    error_message: str | None = None
 
 
 class AgentEvaluateResponse(BaseModel):
@@ -28,7 +29,7 @@ class AgentEvaluateResponse(BaseModel):
     iterations_used: int
     total_duration_ms: float
     estimated_cost_usd: float
-    guardrail_reason: Optional[str] = None
+    guardrail_reason: str | None = None
     steps: list[ToolStepResponse] = Field(default_factory=list)
     tokens: dict[str, int] = Field(default_factory=dict)
 

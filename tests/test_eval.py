@@ -1,6 +1,8 @@
 ﻿import json
 from pathlib import Path
+
 from eval.evaluate_rag import DATASET_PATH, RESULTS_MD_PATH, run_benchmark
+
 
 def test_golden_dataset_has_20_valid_questions():
     raw = json.loads(DATASET_PATH.read_text(encoding='utf-8-sig'))

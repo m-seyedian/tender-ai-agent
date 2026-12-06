@@ -1,5 +1,6 @@
 ﻿import hashlib
-from typing import List, Optional, Sequence
+from collections.abc import Sequence
+
 from app.schemas.document import DocumentChunk, DocumentMetadata, DocumentPage
 
 DEFAULT_SEPARATORS: tuple[str, ...] = ("\n\n", "\n", ". ", "? ", "! ", " ", "")
@@ -26,7 +27,7 @@ class RecursiveTextChunker:
         self.chunk_overlap = chunk_overlap
         self.separators = tuple(separators)
 
-    def _split_text_recursive(self, text: str, separators: Sequence[str]) -> List[str]:
+    def _split_text_recursive(self, text: str, separators: Sequence[str]) -> list[str]:
         """Recursively breaks down text until every piece is <= chunk_size."""
         text = text.strip()
         if not text:
@@ -35,7 +36,7 @@ class RecursiveTextChunker:
             return [text]
 
         # Select the first separator present in the text
-        chosen_sep: Optional[str] = None
+        chosen_sep: str | None = None
         remaining_seps: Sequence[str] = ()
         for idx, sep in enumerate(separators):
             if sep == "" or sep in text:
@@ -51,7 +52,7 @@ class RecursiveTextChunker:
             ]
 
         raw_parts = text.split(chosen_sep)
-        pieces: List[str] = []
+        pieces: list[str] = []
         for i, part in enumerate(raw_parts):
             cleaned = part.strip()
             if not cleaned:
@@ -76,12 +77,12 @@ class RecursiveTextChunker:
             tail = tail.split(" ", 1)[1]
         return tail
 
-    def _merge_with_overlap(self, pieces: List[str]) -> List[str]:
+    def _merge_with_overlap(self, pieces: list[str]) -> list[str]:
         """Merges atomic pieces up to chunk_size while strictly preserving chunk_overlap."""
         if not pieces:
             return []
 
-        chunks: List[str] = []
+        chunks: list[str] = []
         current_chunk = ""
 
         for piece in pieces:
@@ -102,7 +103,7 @@ class RecursiveTextChunker:
                     # Fill remaining capacity from piece words so overlap is never dropped
                     remaining_space = self.chunk_size - len(overlap_tail) - 1
                     words = piece.split(" ")
-                    fitted_words: List[str] = []
+                    fitted_words: list[str] = []
                     used_len = 0
                     for w in words:
                         add_len = len(w) + (1 if fitted_words else 0)
@@ -134,14 +135,14 @@ class RecursiveTextChunker:
 
         return chunks
 
-    def chunk_text(self, text: str) -> List[str]:
+    def chunk_text(self, text: str) -> list[str]:
         """Splits a raw string into overlapping chunks."""
         atomic_pieces = self._split_text_recursive(text, self.separators)
         return self._merge_with_overlap(atomic_pieces)
 
-    def chunk_pages(self, pages: List[DocumentPage]) -> List[DocumentChunk]:
+    def chunk_pages(self, pages: list[DocumentPage]) -> list[DocumentChunk]:
         """Chunks a list of DocumentPage objects while propagating and enriching metadata."""
-        all_chunks: List[DocumentChunk] = []
+        all_chunks: list[DocumentChunk] = []
         global_chunk_idx = 0
 
         for page in pages:

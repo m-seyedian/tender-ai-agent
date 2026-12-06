@@ -1,6 +1,7 @@
 ﻿from fastapi.testclient import TestClient
-from app.main import app
+
 from app.api.dependencies import get_gemini_analyzer
+from app.main import app
 from app.schemas.tender import AITenderEvaluation
 
 
